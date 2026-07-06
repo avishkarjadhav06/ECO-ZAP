@@ -1,0 +1,259 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ================================================================
+    // HELPER FUNCTIONS
+    // ================================================================
+    
+    // Check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    // Get the user's document data
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    // Check if user has a specific role
+    function hasRole(role) {
+      return isAuthenticated() && getUserData().role == role;
+    }
+    
+    // Check if user is approved
+    function isApproved() {
+      return isAuthenticated() && getUserData().status == 'approved';
+    }
+    
+    // Check if user has role and is approved
+    function isApprovedRole(role) {
+      return hasRole(role) && isApproved();
+    }
+    
+    // Check if station fields are being modified (requires admin approval)
+    function hasStationFieldChanges() {
+      let stationFields = ['stationName', 'address', 'city', 'state', 'pincode', 'phone', 'openingTime', 'closingTime'];
+      return stationFields.hasAny(request.resource.data.diff(resource.data).affectedKeys());
+    }
+    
+    // ================================================================
+    // USERS COLLECTION
+    // ================================================================
+    
+    match /users/{userId} {
+      // Users can read their own document
+      allow read: if isAuthenticated() && request.auth.uid == userId;
+      
+      // Admins can read all user documents
+      allow read: if isApprovedRole('admin');
+      
+      // Fleet owners can query approved pump owners (for SOS assignment)
+      // This allows: .where('role', isEqualTo: 'pump_owner').where('status', isEqualTo: 'approved')
+      allow read: if isApprovedRole('fleet_owner') 
+                  && resource.data.role == 'pump_owner' 
+                  && resource.data.status == 'approved';
+      
+      // Pump owners can query approved fleet owners (for partnerships)
+      allow read: if isApprovedRole('pump_owner') 
+                  && resource.data.role == 'fleet_owner' 
+                  && resource.data.status == 'approved';
+      
+      // Allow creation during registration (handled by Firebase Auth)
+      allow create: if isAuthenticated();
+      
+      // Users can update their own document (but NOT station fields directly)
+      // Station fields can only be updated via admin approval workflow
+      allow update: if isAuthenticated() 
+                    && request.auth.uid == userId
+                    && !hasStationFieldChanges();
+      
+      // Only admins can update user status (approval/rejection) and station fields
+      allow update: if isApprovedRole('admin');
+      
+      // Only admins can delete users
+      allow delete: if isApprovedRole('admin');
+    }
+    
+    // ================================================================
+    // SOS REQUESTS COLLECTION
+    // ================================================================
+    
+    match /sos_requests/{sosId} {
+      
+      // ─────────────────────────────────────────────────────────────
+      // CREATE: Only approved users can create SOS requests
+      // ─────────────────────────────────────────────────────────────
+      allow create: if isApprovedRole('user') 
+                    && request.resource.data.userId == request.auth.uid;
+      
+      // ─────────────────────────────────────────────────────────────
+      // READ: Different roles have different read permissions
+      // ─────────────────────────────────────────────────────────────
+      
+      // Users can read their own SOS requests
+      allow read: if isAuthenticated() 
+                  && resource.data.userId == request.auth.uid;
+      
+      // Pump owners (approved) can read ALL pending SOS requests
+      // This allows: .where('status', isEqualTo: 'pending')
+      allow read: if isApprovedRole('pump_owner') 
+                  && resource.data.status == 'pending';
+      
+      // Pump owners can read SOS requests they approved
+      // This allows: .where('approvedBy', isEqualTo: ownerId)
+      allow read: if isApprovedRole('pump_owner') 
+                  && resource.data.approvedBy == request.auth.uid;
+      
+      // Fleet owners can read SOS requests assigned to them
+      // This allows: .where('fleetAssignedTo', isEqualTo: fleetOwnerId)
+      allow read: if isApprovedRole('fleet_owner') 
+                  && resource.data.fleetAssignedTo == request.auth.uid;
+      
+      // Admins can read all SOS requests
+      allow read: if isApprovedRole('admin');
+      
+      // ─────────────────────────────────────────────────────────────
+      // UPDATE: Pump owners, fleet owners, and admins can update SOS
+      // ─────────────────────────────────────────────────────────────
+      
+      // Pump owners can approve pending SOS requests
+      allow update: if isApprovedRole('pump_owner') 
+                    && resource.data.status == 'pending'
+                    && request.resource.data.status == 'approved'
+                    && request.resource.data.approvedBy == request.auth.uid;
+      
+      // Fleet owners can update status of assigned SOS (approved -> in_progress -> completed)
+      allow update: if isApprovedRole('fleet_owner')
+                    && resource.data.fleetAssignedTo == request.auth.uid
+                    && (request.resource.data.status == 'approved'
+                        || request.resource.data.status == 'in_progress' 
+                        || request.resource.data.status == 'completed');
+      
+      // Admins can update any SOS request
+      allow update: if isApprovedRole('admin');
+      
+      // ─────────────────────────────────────────────────────────────
+      // DELETE: Only admins can delete SOS requests
+      // ─────────────────────────────────────────────────────────────
+      allow delete: if isApprovedRole('admin');
+    }
+    
+    // ================================================================
+    // SOS LOGS COLLECTION
+    // ================================================================
+    
+    match /sos_logs/{logId} {
+      // Only allow creation of logs
+      allow create: if isAuthenticated();
+      
+      // Admins can read all logs
+      allow read: if isApprovedRole('admin');
+      
+      // Pump owners can read logs for their SOS requests
+      allow read: if isApprovedRole('pump_owner');
+      
+      // No updates or deletes allowed
+      allow update, delete: if false;
+    }
+    
+    // ================================================================
+    // NOTIFICATIONS COLLECTION
+    // ================================================================
+    
+    match /notifications/{notificationId} {
+      // Users can read their own notifications
+      allow read: if isAuthenticated() 
+                  && resource.data.receiverId == request.auth.uid;
+      
+      // Users can update their own notifications (mark as read)
+      allow update: if isAuthenticated() 
+                    && resource.data.receiverId == request.auth.uid;
+      
+      // System can create notifications
+      allow create: if isAuthenticated();
+      
+      // Admins can delete notifications
+      allow delete: if isApprovedRole('admin');
+    }
+    
+    // ================================================================
+    // BOOKINGS COLLECTION (Fuel/EV/CNG Station Bookings)
+    // ================================================================
+    
+    match /bookings/{bookingId} {
+      // Users can read their own bookings
+      allow read: if isAuthenticated() 
+                  && resource.data.userId == request.auth.uid;
+      
+      // Pump owners can read all bookings (they manage stations)
+      allow read: if isApprovedRole('pump_owner');
+      
+      // Admins can read all bookings
+      allow read: if isApprovedRole('admin');
+      
+      // Users can create bookings
+      allow create: if isAuthenticated()
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.status == 'pending';
+      
+      // Pump owners can approve/reject/complete bookings
+      allow update: if isApprovedRole('pump_owner');
+      
+      // Admins can update any booking
+      allow update: if isApprovedRole('admin');
+      
+      // Admins can delete bookings
+      allow delete: if isApprovedRole('admin');
+    }
+    
+    // ================================================================
+    // FUEL STATIONS COLLECTION (Petrol/EV/CNG Stations)
+    // ================================================================
+    
+    match /fuel_stations/{stationId} {
+      // All authenticated users can read stations (for browsing/booking)
+      allow read: if isAuthenticated();
+      
+      // Pump owners and admins can create/update stations
+      allow create, update: if isApprovedRole('pump_owner') 
+                            || isApprovedRole('admin');
+      
+      // Only admins can delete stations
+      allow delete: if isApprovedRole('admin');
+    }
+    
+    // ================================================================
+    // STATION EDIT REQUESTS COLLECTION (Pump Owner Edit Approval Workflow)
+    // ================================================================
+    
+    match /station_edit_requests/{requestId} {
+      // Pump owners can create edit requests for their own station
+      allow create: if isAuthenticated() 
+                    && isApprovedRole('pump_owner')
+                    && request.resource.data.ownerId == request.auth.uid;
+      
+      // Pump owners can read their own requests
+      allow read: if isAuthenticated() 
+                  && resource.data.ownerId == request.auth.uid;
+      
+      // Admins can read all requests
+      allow read: if isApprovedRole('admin');
+      
+      // Only admins can update (approve/reject) requests
+      allow update: if isApprovedRole('admin');
+      
+      // No one can delete edit requests (maintain audit trail)
+      allow delete: if false;
+    }
+    
+    // ================================================================
+    // DEFAULT DENY ALL
+    // ================================================================
+    
+    // Deny all other collections by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

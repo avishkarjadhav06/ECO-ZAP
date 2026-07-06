@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "649224919861",
+    "project_id": "petrol-booking",
+    "storage_bucket": "petrol-booking.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:649224919861:android:883440573b933b7517ca7c",
+        "android_client_info": {
+          "package_name": "com.example.google_maps_tutorials"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC68272cDVKLDEIl21TslS1_8q6UTHkmfU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
